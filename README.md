@@ -1,13 +1,14 @@
 # decypher-releases
 
-Release assets of [Decypher](https://github.com/Neuvem), a code-intelligence tool for JVM code. The source is not in this repository: it holds
-the files that `decypher runtime install` downloads, and the workflow that signs their checksums.
+Release assets of [Decypher](https://github.com/Neuvem), a code-intelligence tool for JVM, C and C++ code. The source is not in this repository: it holds
+the files that `decypher runtime install` downloads, and the workflows that sign their checksums.
 
 ## Releases
 
 | Tag | What | Signed by |
 |---|---|---|
 | `v<version>` | The JVM runtime that `decypher runtime install` downloads. | `.github/workflows/sign.yml` |
+| `cc-v<version>` | The C/C++ front-end runtime (`decypher-cc`) that `decypher runtime install --kind cc` downloads. | `.github/workflows/sign.yml` |
 | `decypher-v<version>` | The `decypher` command-line binaries for linux, macOS and windows. | `.github/workflows/sign-cli.yml` |
 
 ## The JVM runtime (`v<version>`)

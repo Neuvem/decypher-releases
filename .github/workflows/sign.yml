@@ -1,10 +1,10 @@
-# Signs the checksums of a Decypher JVM runtime release.
+# Signs the checksums of a Decypher runtime release (`decypher-jvm` at `v<version>` or `decypher-cc` at `cc-v<version>`).
 #
-# The archives are built outside GitHub Actions (jlink on the target platform) and uploaded to a DRAFT release `v<version>` of this
-# repository together with one `<archive>.sha256.part` line per archive and the CycloneDX SBOM. This workflow
+# The archives are built outside GitHub Actions and uploaded to a DRAFT release `v<version>` (`kind=jvm`) or `cc-v<version>` (`kind=cc`)
+# of this repository together with one `<archive>.sha256.part` line per archive (plus the CycloneDX SBOM for `jvm`). This workflow
 #   1. downloads those assets from the release (release assets, not workflow artifacts),
 #   2. checks that every archive still matches its .part line and that no platform is listed twice,
-#   3. combines the lines into `decypher-jvm-<version>.sha256` (the SBOM is covered too),
+#   3. combines the lines into `decypher-<kind>-<version>.sha256` (covering the SBOM when present),
 #   4. signs that file keyless with Sigstore (the identity is this workflow on this branch) and verifies the signature again,
 #   5. uploads the checksum file and the Sigstore bundle to the same release.
 # Publishing the draft stays a manual step after the signature has been verified.
@@ -14,8 +14,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Runtime version of the draft release v<version> (for example 2.0.0)"
+        description: "Runtime version of the draft release (for example 2.1.1 or 1.0.0)"
         required: true
+      kind:
+        description: "Runtime kind: jvm (tag v<version>) or cc (tag cc-v<version>)"
+        required: false
+        default: "jvm"
 
 permissions: {}
 
@@ -28,15 +32,21 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ inputs.version }}
+      KIND: ${{ inputs.kind || 'jvm' }}
     steps:
-      - name: Check the version
+      - name: Check the version and kind
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must look like 2.0.0"; exit 1; }
+          case "$KIND" in
+            jvm) echo "TAG=v$VERSION" >> "$GITHUB_ENV"; echo "PREFIX=decypher-jvm-$VERSION" >> "$GITHUB_ENV" ;;
+            cc)  echo "TAG=cc-v$VERSION" >> "$GITHUB_ENV"; echo "PREFIX=decypher-cc-$VERSION" >> "$GITHUB_ENV" ;;
+            *)   echo "kind must be jvm or cc (got $KIND)"; exit 1 ;;
+          esac
       - name: Download the assets of the draft release
         run: |
           set -euo pipefail
-          id="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.tag_name == \"v$VERSION\") | .id" | head -1)"
-          [ -n "$id" ] || { echo "no release v$VERSION"; exit 1; }
+          id="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -1)"
+          [ -n "$id" ] || { echo "no release $TAG"; exit 1; }
           echo "RELEASE_ID=$id" >> "$GITHUB_ENV"
           mkdir dist
           gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" --paginate --jq '.[] | "\(.id) \(.name)"' | while read -r aid name; do
@@ -48,36 +58,40 @@ jobs:
           set -euo pipefail
           cd dist
           shopt -s nullglob
-          parts=(decypher-jvm-"$VERSION"-*.sha256.part)
-          [ "${#parts[@]}" -ge 1 ] || { echo "no .sha256.part files"; exit 1; }
+          parts=("$PREFIX"-*.sha256.part)
+          [ "${#parts[@]}" -ge 1 ] || { echo "no .sha256.part files for $PREFIX"; exit 1; }
           for p in "${parts[@]}"; do
             [ "$(wc -l < "$p")" -eq 1 ] || { echo "$p must hold exactly one line"; exit 1; }
             sha256sum -c "$p"   # the archive still has the digest that was recorded when it was built
           done
-          cat "${parts[@]}" | sort -k2 > "decypher-jvm-$VERSION.sha256"
-          [ -z "$(awk '{print $2}' "decypher-jvm-$VERSION.sha256" | sed -E 's/.*-(darwin|linux|windows)-(amd64|arm64)\..*/\1-\2/' | sort | uniq -d)" ] || { echo "a platform is listed twice"; exit 1; }
+          cat "${parts[@]}" | sort -k2 > "$PREFIX.sha256"
+          [ -z "$(awk '{print $2}' "$PREFIX.sha256" | sed -E 's/.*-(darwin|linux|windows)-(amd64|arm64)\..*/\1-\2/' | sort | uniq -d)" ] || { echo "a platform is listed twice"; exit 1; }
           rm "${parts[@]}"
-          sbom="decypher-jvm-$VERSION.cdx.json"
-          [ -f "$sbom" ] || { echo "missing $sbom"; exit 1; }
-          sha256sum "$sbom" >> "decypher-jvm-$VERSION.sha256"
-          cat "decypher-jvm-$VERSION.sha256"
+          sbom="$PREFIX.cdx.json"
+          if [ "$KIND" = "jvm" ]; then
+            [ -f "$sbom" ] || { echo "missing $sbom"; exit 1; }
+            sha256sum "$sbom" >> "$PREFIX.sha256"
+          elif [ -f "$sbom" ]; then
+            sha256sum "$sbom" >> "$PREFIX.sha256"
+          fi
+          cat "$PREFIX.sha256"
       - uses: sigstore/cosign-installer@v3
       - name: Sign the checksum file
         run: |
           cd dist
-          cosign sign-blob --yes --bundle "decypher-jvm-$VERSION.sha256.sigstore.json" "decypher-jvm-$VERSION.sha256"
+          cosign sign-blob --yes --bundle "$PREFIX.sha256.sigstore.json" "$PREFIX.sha256"
       - name: Verify what was signed (identity = this workflow on this branch)
         run: |
           cd dist
-          cosign verify-blob --bundle "decypher-jvm-$VERSION.sha256.sigstore.json" \
+          cosign verify-blob --bundle "$PREFIX.sha256.sigstore.json" \
             --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/sign.yml@${GITHUB_REF}" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com "decypher-jvm-$VERSION.sha256"
-          sha256sum -c "decypher-jvm-$VERSION.sha256"
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$PREFIX.sha256"
+          sha256sum -c "$PREFIX.sha256"
       - name: Attach the checksum file and the Sigstore bundle to the draft release
         run: |
           set -euo pipefail
           cd dist
-          for f in "decypher-jvm-$VERSION.sha256" "decypher-jvm-$VERSION.sha256.sigstore.json"; do
+          for f in "$PREFIX.sha256" "$PREFIX.sha256.sigstore.json"; do
             gh api --method POST -H "Content-Type: application/octet-stream" \
               "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$f" --input "$f" --jq '.name + " uploaded"'
           done
